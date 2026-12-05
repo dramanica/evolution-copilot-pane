@@ -12,7 +12,7 @@
 #include <string.h>
 
 #define DEFAULT_PANE_WIDTH 460
-#define AUTO_FOLLOW_DEBOUNCE_MS 800
+#define AUTO_FOLLOW_DEBOUNCE_MS 350
 
 struct _ECopilotShellViewExt {
 	EExtension parent_instance;

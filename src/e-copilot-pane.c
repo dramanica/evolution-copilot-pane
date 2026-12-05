@@ -41,6 +41,7 @@ struct _ECopilotPane {
 	gboolean peek_mode;
 	gboolean auth_mode;
 	gboolean web_initialized;
+	gboolean owa_warm;
 
 	GtkWidget *connected_toplevel;
 	gulong toplevel_key_handler_id;
@@ -342,6 +343,7 @@ on_script_message_received (WebKitUserContentManager *ucm,
 
 			if (g_strcmp0 (state, "ready") == 0) {
 				self->auth_mode = FALSE;
+				self->owa_warm = TRUE;
 				if (!self->peek_mode)
 					set_layout_mode (self, LAYOUT_VIRTUAL_ISOLATED);
 				hide_cover (self);
@@ -350,8 +352,16 @@ on_script_message_received (WebKitUserContentManager *ucm,
 					gtk_label_set_text (GTK_LABEL (self->status_label), self->current_subject);
 				else
 					gtk_label_set_text (GTK_LABEL (self->status_label), "Copilot ready");
+			} else if (g_strcmp0 (state, "fallback_reload") == 0) {
+				self->owa_warm = FALSE;
+				if (self->webview && self->current_url && *self->current_url) {
+					if (!self->peek_mode)
+						show_cover (self, "Opening email in Copilot...", TRUE);
+					webkit_web_view_load_uri (self->webview, self->current_url);
+				}
 			} else if (g_strcmp0 (state, "auth") == 0) {
 				self->auth_mode = TRUE;
+				self->owa_warm = FALSE;
 				set_layout_mode (self, LAYOUT_FIT_AUTH);
 				hide_cover (self);
 				show_banner (self, "Sign in to Microsoft 365 to enable Copilot.");
@@ -859,9 +869,10 @@ e_copilot_pane_load_url (ECopilotPane *self,
 	if (!self->peek_mode) {
 		self->auth_mode = FALSE;
 		set_layout_mode (self, LAYOUT_VIRTUAL_ISOLATED);
-		show_cover (self, "Opening email in Copilot...", TRUE);
+		show_cover (self, self->owa_warm ? "Switching email..." : "Opening email in Copilot...", TRUE);
 	}
-	gtk_label_set_text (GTK_LABEL (self->status_label), "Loading email...");
+	gtk_label_set_text (GTK_LABEL (self->status_label),
+	                    self->owa_warm ? "Switching email..." : "Loading email...");
 
 	/* Log URL structure (host + folder segment only, never full IDs) */
 	{
@@ -869,7 +880,8 @@ e_copilot_pane_load_url (ECopilotPane *self,
 		if (u) {
 			const gchar *p = g_uri_get_path (u);
 			gchar **parts = p ? g_strsplit (p, "/", 5) : NULL;
-			debug_log ("load_url host=%s seg1=%s seg2=%s seg3=%s",
+			debug_log ("load_url warm=%d host=%s seg1=%s seg2=%s seg3=%s",
+			           self->owa_warm,
 			           g_uri_get_host (u) ? g_uri_get_host (u) : "",
 			           (parts && parts[1]) ? parts[1] : "",
 			           (parts && parts[2]) ? parts[2] : "",
@@ -877,6 +889,31 @@ e_copilot_pane_load_url (ECopilotPane *self,
 			g_strfreev (parts);
 			g_uri_unref (u);
 		}
+	}
+
+	/* Fast in-place SPA navigation when OWA is already warm (falls back automatically
+	 * to full webkit_web_view_load_uri if OWA does not switch within ~2s). */
+	const gchar *cur_uri = webkit_web_view_get_uri (self->webview);
+	if (self->owa_warm && cur_uri &&
+	    (strstr (cur_uri, "outlook.cloud.microsoft") || strstr (cur_uri, "outlook.office.com"))) {
+		JsonGenerator *gen = json_generator_new ();
+		JsonNode *node = json_node_new (JSON_NODE_VALUE);
+		json_node_set_string (node, url);
+		json_generator_set_root (gen, node);
+		gchar *url_json = json_generator_to_data (gen, NULL);
+		gchar *js = g_strdup_printf (
+			"if (window.__evoCopilot && window.__evoCopilot.navigateFast) {"
+			"  window.__evoCopilot.navigateFast(%s, %d);"
+			"} else if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.evoCopilot) {"
+			"  window.webkit.messageHandlers.evoCopilot.postMessage(JSON.stringify({state:'fallback_reload',detail:'no_js'}));"
+			"}",
+			url_json, get_visible_pane_width (self));
+		run_js_fire_and_forget (self, js);
+		g_free (js);
+		g_free (url_json);
+		json_node_free (node);
+		g_object_unref (gen);
+		return;
 	}
 
 	webkit_web_view_load_uri (self->webview, url);

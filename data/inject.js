@@ -33,6 +33,36 @@
   let msgReadySince = 0;
   let clickedButtonAt = 0;
 
+  function currentReadingPaneSig() {
+    const body = document.querySelector('[aria-label="Message body"]');
+    const rp = document.querySelector('#ReadingPaneContainerId');
+    const subj = rp ? rp.querySelector('[role="heading"], h1, h2, [aria-label*="Subject" i]') : null;
+    const bLen = body ? (body.innerText || '').length : 0;
+    const bHead = body ? (body.innerText || '').slice(0, 64) : '';
+    const sTxt = subj ? (subj.innerText || '').slice(0, 64) : '';
+    return bLen + '|' + sTxt + '|' + bHead;
+  }
+
+  function extractConvIdFromPath(pathname) {
+    const m = (pathname || '').match(/\/id\/([^/?#]+)/i);
+    if (!m) return '';
+    try { return decodeURIComponent(m[1]); } catch (_) { return m[1]; }
+  }
+
+  function findRowByConvId(convId) {
+    if (!convId) return null;
+    try {
+      const exact = document.querySelector('[data-convid="' + CSS.escape(convId) + '"]');
+      if (exact) return exact;
+    } catch (_) {}
+    // Fallback: scan role="option"[data-convid]
+    const rows = document.querySelectorAll('[data-convid]');
+    for (const r of rows) {
+      if (r.getAttribute('data-convid') === convId) return r;
+    }
+    return null;
+  }
+
   function post(state, detail) {
     try {
       if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.evoCopilot) {
@@ -187,18 +217,18 @@
       msgReadySince = now;
     }
 
-    // Wait 1200ms after the reading pane mounts so OWA registers active message context
+    // Wait 650ms after the reading pane mounts so OWA registers active message context
     const waitedEnoughForMsg =
-      (msgReadySince && now - msgReadySince >= 1200) || attempts >= 24;
+      (msgReadySince && now - msgReadySince >= 650) || attempts >= 50;
 
     const btn = findCopilotButton();
     if (!btn || !waitedEnoughForMsg) {
-      if (attempts < 45) {
+      if (attempts < 90) {
         attempts++;
         post('loading', msgReady
           ? 'Settling email context...'
           : (isSelectPromptShowing() ? 'Waiting for email to open in Outlook...' : 'Loading email in Outlook...'));
-        pollTimer = setTimeout(tick, 500);
+        pollTimer = setTimeout(tick, 200);
       } else {
         post('timeout', 'Timed out waiting for Outlook message & Copilot button. ' + collectDiagnostics());
       }
@@ -217,9 +247,9 @@
         btn.click();
         post('loading', 'Opening contextual Copilot panel...');
       }
-      if (attempts < 50) {
+      if (attempts < 100) {
         attempts++;
-        pollTimer = setTimeout(tick, 500);
+        pollTimer = setTimeout(tick, 200);
       } else {
         post('timeout', 'Copilot panel did not open. ' + collectDiagnostics());
       }
@@ -260,7 +290,97 @@
       attempts = 0;
       msgReadySince = 0;
       clickedButtonAt = 0;
-      pollTimer = setTimeout(tick, 350);
+      pollTimer = setTimeout(tick, 200);
+    },
+    navigateFast: function (targetUrl, px) {
+      if (typeof px === 'number' && px >= 280) paneWidth = Math.round(px);
+      stopPolling();
+
+      if (!OWA_HOST_RE.test(location.hostname || '')) {
+        post('fallback_reload', 'not_on_owa');
+        return;
+      }
+
+      let targetPath = '';
+      try {
+        targetPath = new URL(targetUrl).pathname;
+      } catch (_) {
+        post('fallback_reload', 'bad_url');
+        return;
+      }
+
+      const targetConvId = extractConvIdFromPath(targetPath);
+      const currentConvId = extractConvIdFromPath(location.pathname);
+
+      // Already on the exact target conversation!
+      if (targetConvId && currentConvId === targetConvId && isMessageRenderedInReadingPane()) {
+        const iframe = findCopilotIframe();
+        if (iframe) {
+          if (!peekMode) promoteIframe(iframe);
+          post('ready', 'fast=same-conv');
+          return;
+        }
+      }
+
+      const prevSig = currentReadingPaneSig();
+      const t0 = Date.now();
+      let method = '';
+
+      // Tier 1: Click matching [data-convid] row directly in the live OWA message list
+      const row = findRowByConvId(targetConvId);
+      if (row) {
+        method = 'row-click';
+        row.click();
+      } else {
+        // Tier 2: Client-side SPA router via pushState + popstate
+        method = 'pushState';
+        try {
+          window.history.pushState(null, '', targetPath);
+          window.dispatchEvent(new PopStateEvent('popstate'));
+        } catch (_) {
+          post('fallback_reload', 'pushstate_err');
+          return;
+        }
+      }
+
+      let checks = 0;
+      function waitFastSwitch() {
+        pollTimer = null;
+        const curConv = extractConvIdFromPath(location.pathname);
+        const curSig = currentReadingPaneSig();
+        const rendered = !!isMessageRenderedInReadingPane();
+        const switched = rendered && (curSig !== prevSig || (targetConvId && curConv === targetConvId && checks >= 3));
+
+        if (switched) {
+          const iframe = findCopilotIframe();
+          const ir = iframe ? iframe.getBoundingClientRect() : null;
+          if (iframe && ir && ir.width >= 100 && ir.height >= 100) {
+            // Brief settle for OWA -> Copilot postMessage context push
+            pollTimer = setTimeout(function () {
+              pollTimer = null;
+              if (!peekMode) promoteIframe(iframe);
+              post('ready', 'fast=' + method + ' ms=' + (Date.now() - t0));
+            }, 250);
+            return;
+          }
+          // Reading pane switched, just need to open Copilot panel
+          attempts = 0;
+          msgReadySince = Date.now();
+          clickedButtonAt = 0;
+          pollTimer = setTimeout(tick, 150);
+          return;
+        }
+
+        if (checks < 14) {
+          checks++;
+          pollTimer = setTimeout(waitFastSwitch, 140);
+        } else {
+          // Tier 3: Safe fallback to full page reload
+          post('fallback_reload', 'fast_timeout_' + method + '_ms=' + (Date.now() - t0));
+        }
+      }
+
+      pollTimer = setTimeout(waitFastSwitch, 140);
     },
   };
 })();
