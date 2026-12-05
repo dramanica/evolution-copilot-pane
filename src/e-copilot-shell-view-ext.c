@@ -380,6 +380,7 @@ attach_pane_if_ready (ECopilotShellViewExt *self)
 
 	/* Find EMailReader inside orig_child and listen for selected/loaded emails */
 	self->mail_reader = find_mail_reader_recursive (orig_child);
+	g_message ("evolution-copilot-pane: pane attached (mail_reader=%p)", (gpointer) self->mail_reader);
 	if (self->mail_reader) {
 		g_signal_connect_object (self->mail_reader, "message-loaded",
 		                         G_CALLBACK (on_message_loaded), self, 0);
@@ -424,13 +425,17 @@ on_action_copilot_open_message (EUIAction *action,
 }
 
 static void
-on_shell_view_init_ui_data (EShellView *shell_view, gpointer user_data)
+setup_ui_if_ready (ECopilotShellViewExt *self, EShellView *shell_view)
 {
-	ECopilotShellViewExt *self = E_COPILOT_SHELL_VIEW_EXT (user_data);
 	EUIManager *ui_manager;
 
 	static const gchar *eui =
 		"<eui>"
+		"  <headerbar id='main-headerbar'>"
+		"    <end>"
+		"      <item action='copilot-pane-toggle'/>"
+		"    </end>"
+		"  </headerbar>"
 		"  <menu id='main-menu'>"
 		"    <submenu action='view-menu'>"
 		"      <submenu action='layout-menu'>"
@@ -466,8 +471,8 @@ on_shell_view_init_ui_data (EShellView *shell_view, gpointer user_data)
 		{
 			"copilot-pane-toggle",
 			"user-available-symbolic",
-			"_Copilot Pane",
-			"<Control><Shift>c",
+			"_Copilot",
+			"<Control><Alt>c",
 			"Show or hide the Outlook Copilot side pane for the current email",
 			on_action_copilot_toggle_activate,
 			NULL,
@@ -489,28 +494,42 @@ on_shell_view_init_ui_data (EShellView *shell_view, gpointer user_data)
 
 	if (self->ui_initialized)
 		return;
-	self->ui_initialized = TRUE;
 
 	ui_manager = e_shell_view_get_ui_manager (shell_view);
-	if (ui_manager) {
-		e_ui_manager_add_actions_with_eui_data (
-			ui_manager,
-			"mail",
-			NULL,
-			entries,
-			G_N_ELEMENTS (entries),
-			self,
-			eui);
-		self->toggle_action = e_ui_manager_get_action (ui_manager, "copilot-pane-toggle");
-	}
+	if (!ui_manager)
+		return;
 
+	self->ui_initialized = TRUE;
+
+	e_ui_manager_freeze (ui_manager);
+	e_ui_manager_add_actions_with_eui_data (
+		ui_manager,
+		"mail",
+		NULL,
+		entries,
+		G_N_ELEMENTS (entries),
+		self,
+		eui);
+	self->toggle_action = e_ui_manager_get_action (ui_manager, "copilot-pane-toggle");
+	e_ui_manager_thaw (ui_manager);
+
+	g_message ("evolution-copilot-pane: registered UI actions (toggle_action=%p)", (gpointer) self->toggle_action);
 	attach_pane_if_ready (self);
+}
+
+static void
+on_shell_view_init_ui_data (EShellView *shell_view, gpointer user_data)
+{
+	ECopilotShellViewExt *self = E_COPILOT_SHELL_VIEW_EXT (user_data);
+	setup_ui_if_ready (self, shell_view);
 }
 
 static gboolean
 on_idle_attach (gpointer user_data)
 {
 	ECopilotShellViewExt *self = E_COPILOT_SHELL_VIEW_EXT (user_data);
+	EShellView *shell_view = E_SHELL_VIEW (e_extension_get_extensible (E_EXTENSION (self)));
+	setup_ui_if_ready (self, shell_view);
 	attach_pane_if_ready (self);
 	return G_SOURCE_REMOVE;
 }
@@ -532,10 +551,16 @@ e_copilot_shell_view_ext_constructed (GObject *object)
 	if (g_strcmp0 (e_shell_view_get_name (shell_view), "mail") != 0)
 		return;
 
+	g_message ("evolution-copilot-pane: attached to mail EShellView");
+
+	/* Register UI right away if EUIManager is already initialized (usual case,
+	 * since EShellView loads extensions after emitting init-ui-data), and also
+	 * hook init-ui-data + idle as belt-and-suspenders. */
+	setup_ui_if_ready (self, shell_view);
+
 	g_signal_connect_object (shell_view, "init-ui-data",
 	                         G_CALLBACK (on_shell_view_init_ui_data), self, 0);
 
-	/* Ensure attachment even if shell-content child is added slightly later */
 	g_idle_add_full (G_PRIORITY_DEFAULT_IDLE, on_idle_attach,
 	                 g_object_ref (self), g_object_unref);
 }
