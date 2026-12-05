@@ -32,6 +32,8 @@
   let paneWidth = 460;
   let msgReadySince = 0;
   let clickedButtonAt = 0;
+  let desiredPath = '';
+  let repushedAt = 0;
 
   function currentReadingPaneSig() {
     const body = document.querySelector('[aria-label="Message body"]');
@@ -107,15 +109,18 @@
     return false;
   }
 
+  function extractFolderFromPath(pathname) {
+    const m = (pathname || '').match(/^\/mail\/([^/?#]+)/i);
+    return m ? m[1] : '';
+  }
+
   function isMessageRenderedInReadingPane() {
-    if (isSelectPromptShowing()) return false;
+    if (isSelectPromptShowing()) return '';
+    // Strictly require the actual email message body (never match empty reading-pane header chrome!)
     const selectors = [
       '[aria-label="Message body"]',
-      '#ReadingPaneContainerId [aria-label="Email message"]',
+      '#ReadingPaneContainerId [aria-label="Email message"] [role="document"]',
       '#ReadingPaneContainerId [role="document"]',
-      '#ReadingPaneContainerId .allowTextSelection',
-      '[aria-label="Reading Pane"] [role="document"]',
-      '[data-app-section="ConversationContainer"] [role="document"]',
     ];
     for (const sel of selectors) {
       const el = document.querySelector(sel);
@@ -210,20 +215,42 @@
 
     const now = Date.now();
 
-    // Step 1: Wait for message reading pane to finish rendering before opening Copilot
+    // Step 1: Wait for message reading pane body to finish rendering before opening Copilot
+    const btn = findCopilotButton();
     const matchedSel = isMessageRenderedInReadingPane();
     const msgReady = !!matchedSel;
+
+    // If OWA booted into the folder root and stripped /id/<convId> (leaving bodyW=0),
+    // re-push the target conversation path via OWA's live SPA router once the UI has mounted!
+    if (btn && !msgReady && desiredPath && (!repushedAt || now - repushedAt > 3500)) {
+      const wantConv = extractConvIdFromPath(desiredPath);
+      const curConv = extractConvIdFromPath(location.pathname);
+      if (wantConv && (curConv !== wantConv || attempts >= 8)) {
+        repushedAt = now;
+        const row = findRowByConvId(wantConv);
+        if (row) {
+          row.click();
+          post('loading', 'Selecting email in Outlook...');
+        } else {
+          try {
+            window.history.pushState(null, '', desiredPath);
+            window.dispatchEvent(new PopStateEvent('popstate'));
+            post('loading', 'Opening target email in Outlook...');
+          } catch (_) {}
+        }
+      }
+    }
+
     if (msgReady && !msgReadySince) {
       msgReadySince = now;
     }
 
-    // Wait 650ms after the reading pane mounts so OWA registers active message context
+    // Wait 750ms after the real Message body mounts so OWA registers active message context
     const waitedEnoughForMsg =
-      (msgReadySince && now - msgReadySince >= 650) || attempts >= 50;
+      (msgReadySince && now - msgReadySince >= 750) || attempts >= 60;
 
-    const btn = findCopilotButton();
     if (!btn || !waitedEnoughForMsg) {
-      if (attempts < 90) {
+      if (attempts < 95) {
         attempts++;
         post('loading', msgReady
           ? 'Settling email context...'
@@ -280,8 +307,11 @@
         this.startIsolation(paneWidth);
       }
     },
-    startIsolation: function (px) {
+    startIsolation: function (px, targetUrl) {
       if (typeof px === 'number' && px >= 280) paneWidth = Math.round(px);
+      if (targetUrl) {
+        try { desiredPath = new URL(targetUrl).pathname; } catch (_) { desiredPath = ''; }
+      }
       peekMode = false;
       stopPolling();
       if (OWA_HOST_RE.test(location.hostname || '')) {
@@ -290,6 +320,7 @@
       attempts = 0;
       msgReadySince = 0;
       clickedButtonAt = 0;
+      repushedAt = 0;
       pollTimer = setTimeout(tick, 200);
     },
     navigateFast: function (targetUrl, px) {
@@ -308,11 +339,15 @@
         post('fallback_reload', 'bad_url');
         return;
       }
+      desiredPath = targetPath;
 
       const targetConvId = extractConvIdFromPath(targetPath);
       const currentConvId = extractConvIdFromPath(location.pathname);
+      const targetFolder = extractFolderFromPath(targetPath);
+      const currentFolder = extractFolderFromPath(location.pathname);
+      const crossFolder = !!(targetFolder && currentFolder && targetFolder.toLowerCase() !== currentFolder.toLowerCase());
 
-      // Already on the exact target conversation!
+      // Already on the exact target conversation with body mounted!
       if (targetConvId && currentConvId === targetConvId && isMessageRenderedInReadingPane()) {
         const iframe = findCopilotIframe();
         if (iframe) {
@@ -325,15 +360,16 @@
       const prevSig = currentReadingPaneSig();
       const t0 = Date.now();
       let method = '';
+      let repushedCross = false;
 
       // Tier 1: Click matching [data-convid] row directly in the live OWA message list
-      const row = findRowByConvId(targetConvId);
+      const row = !crossFolder ? findRowByConvId(targetConvId) : null;
       if (row) {
         method = 'row-click';
         row.click();
       } else {
         // Tier 2: Client-side SPA router via pushState + popstate
-        method = 'pushState';
+        method = crossFolder ? 'pushState-cross' : 'pushState';
         try {
           window.history.pushState(null, '', targetPath);
           window.dispatchEvent(new PopStateEvent('popstate'));
@@ -343,12 +379,32 @@
         }
       }
 
+      const maxChecks = crossFolder ? 28 : 16;
       let checks = 0;
       function waitFastSwitch() {
         pollTimer = null;
         const curConv = extractConvIdFromPath(location.pathname);
+        const curFolder = extractFolderFromPath(location.pathname);
         const curSig = currentReadingPaneSig();
         const rendered = !!isMessageRenderedInReadingPane();
+
+        // Cross-folder OWA quirk: first pushState switches into the new folder and strips
+        // /id/<convId> down to /mail/<folder>; once in the new folder, push targetPath again!
+        if (crossFolder && !repushedCross && !rendered &&
+            curFolder.toLowerCase() === targetFolder.toLowerCase() &&
+            curConv !== targetConvId && checks >= 4) {
+          repushedCross = true;
+          const r2 = findRowByConvId(targetConvId);
+          if (r2) {
+            r2.click();
+          } else {
+            try {
+              window.history.pushState(null, '', targetPath);
+              window.dispatchEvent(new PopStateEvent('popstate'));
+            } catch (_) {}
+          }
+        }
+
         const switched = rendered && (curSig !== prevSig || (targetConvId && curConv === targetConvId && checks >= 3));
 
         if (switched) {
@@ -359,8 +415,8 @@
             pollTimer = setTimeout(function () {
               pollTimer = null;
               if (!peekMode) promoteIframe(iframe);
-              post('ready', 'fast=' + method + ' ms=' + (Date.now() - t0));
-            }, 250);
+              post('ready', 'fast=' + method + ' repushed=' + repushedCross + ' ms=' + (Date.now() - t0));
+            }, 300);
             return;
           }
           // Reading pane switched, just need to open Copilot panel
@@ -371,7 +427,7 @@
           return;
         }
 
-        if (checks < 14) {
+        if (checks < maxChecks) {
           checks++;
           pollTimer = setTimeout(waitFastSwitch, 140);
         } else {

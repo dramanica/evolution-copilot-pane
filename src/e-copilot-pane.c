@@ -413,11 +413,19 @@ on_load_changed (WebKitWebView *view,
 			set_layout_mode (self, LAYOUT_VIRTUAL_ISOLATED);
 		}
 	} else if (event == WEBKIT_LOAD_FINISHED && !self->peek_mode) {
+		JsonGenerator *gen = json_generator_new ();
+		JsonNode *node = json_node_new (JSON_NODE_VALUE);
+		json_node_set_string (node, self->current_url ? self->current_url : "");
+		json_generator_set_root (gen, node);
+		gchar *url_json = json_generator_to_data (gen, NULL);
 		gchar *js = g_strdup_printf (
-			"window.__evoCopilot && window.__evoCopilot.startIsolation(%d);",
-			get_visible_pane_width (self));
+			"window.__evoCopilot && window.__evoCopilot.startIsolation(%d, %s);",
+			get_visible_pane_width (self), url_json);
 		run_js_fire_and_forget (self, js);
 		g_free (js);
+		g_free (url_json);
+		json_node_free (node);
+		g_object_unref (gen);
 	}
 }
 
