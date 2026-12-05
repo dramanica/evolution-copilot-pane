@@ -42,6 +42,7 @@ struct _ECopilotPane {
 	gboolean auth_mode;
 	gboolean web_initialized;
 	gboolean owa_warm;
+	gboolean prewarming;
 
 	GtkWidget *connected_toplevel;
 	gulong toplevel_key_handler_id;
@@ -341,7 +342,13 @@ on_script_message_received (WebKitUserContentManager *ucm,
 
 			debug_log ("JS state=%s detail=%s", state, detail);
 
-			if (g_strcmp0 (state, "ready") == 0) {
+			if (g_strcmp0 (state, "prewarmed") == 0) {
+				self->prewarming = FALSE;
+				self->auth_mode = FALSE;
+				self->owa_warm = TRUE;
+				debug_log ("Background prewarm complete!");
+			} else if (g_strcmp0 (state, "ready") == 0) {
+				self->prewarming = FALSE;
 				self->auth_mode = FALSE;
 				self->owa_warm = TRUE;
 				if (!self->peek_mode)
@@ -353,6 +360,7 @@ on_script_message_received (WebKitUserContentManager *ucm,
 				else
 					gtk_label_set_text (GTK_LABEL (self->status_label), "Copilot ready");
 			} else if (g_strcmp0 (state, "fallback_reload") == 0) {
+				self->prewarming = FALSE;
 				self->owa_warm = FALSE;
 				if (self->webview && self->current_url && *self->current_url) {
 					if (!self->peek_mode)
@@ -360,12 +368,15 @@ on_script_message_received (WebKitUserContentManager *ucm,
 					webkit_web_view_load_uri (self->webview, self->current_url);
 				}
 			} else if (g_strcmp0 (state, "auth") == 0) {
+				self->prewarming = FALSE;
 				self->auth_mode = TRUE;
 				self->owa_warm = FALSE;
-				set_layout_mode (self, LAYOUT_FIT_AUTH);
-				hide_cover (self);
-				show_banner (self, "Sign in to Microsoft 365 to enable Copilot.");
-				gtk_label_set_text (GTK_LABEL (self->status_label), "Sign in required");
+				if (gtk_widget_get_visible (GTK_WIDGET (self))) {
+					set_layout_mode (self, LAYOUT_FIT_AUTH);
+					hide_cover (self);
+					show_banner (self, "Sign in to Microsoft 365 to enable Copilot.");
+					gtk_label_set_text (GTK_LABEL (self->status_label), "Sign in required");
+				}
 			} else if (g_strcmp0 (state, "loading") == 0) {
 				if (!self->peek_mode) {
 					show_cover (self, detail && *detail ? detail : "Opening Copilot...", TRUE);
@@ -413,19 +424,27 @@ on_load_changed (WebKitWebView *view,
 			set_layout_mode (self, LAYOUT_VIRTUAL_ISOLATED);
 		}
 	} else if (event == WEBKIT_LOAD_FINISHED && !self->peek_mode) {
-		JsonGenerator *gen = json_generator_new ();
-		JsonNode *node = json_node_new (JSON_NODE_VALUE);
-		json_node_set_string (node, self->current_url ? self->current_url : "");
-		json_generator_set_root (gen, node);
-		gchar *url_json = json_generator_to_data (gen, NULL);
-		gchar *js = g_strdup_printf (
-			"window.__evoCopilot && window.__evoCopilot.startIsolation(%d, %s);",
-			get_visible_pane_width (self), url_json);
-		run_js_fire_and_forget (self, js);
-		g_free (js);
-		g_free (url_json);
-		json_node_free (node);
-		g_object_unref (gen);
+		if (self->prewarming) {
+			gchar *js = g_strdup_printf (
+				"window.__evoCopilot && window.__evoCopilot.startPrewarm(%d);",
+				get_visible_pane_width (self));
+			run_js_fire_and_forget (self, js);
+			g_free (js);
+		} else {
+			JsonGenerator *gen = json_generator_new ();
+			JsonNode *node = json_node_new (JSON_NODE_VALUE);
+			json_node_set_string (node, self->current_url ? self->current_url : "");
+			json_generator_set_root (gen, node);
+			gchar *url_json = json_generator_to_data (gen, NULL);
+			gchar *js = g_strdup_printf (
+				"window.__evoCopilot && window.__evoCopilot.startIsolation(%d, %s);",
+				get_visible_pane_width (self), url_json);
+			run_js_fire_and_forget (self, js);
+			g_free (js);
+			g_free (url_json);
+			json_node_free (node);
+			g_object_unref (gen);
+		}
 	}
 }
 
@@ -856,6 +875,20 @@ e_copilot_pane_new (void)
 }
 
 void
+e_copilot_pane_prewarm (ECopilotPane *self)
+{
+	g_return_if_fail (E_IS_COPILOT_PANE (self));
+
+	if (self->web_initialized || self->owa_warm || self->prewarming)
+		return;
+
+	ensure_webview (self);
+	self->prewarming = TRUE;
+	debug_log ("Starting background prewarm of outlook.cloud.microsoft/mail/");
+	webkit_web_view_load_uri (self->webview, "https://outlook.cloud.microsoft/mail/");
+}
+
+void
 e_copilot_pane_load_url (ECopilotPane *self,
                          const gchar *url,
                          const gchar *subject_hint)
@@ -864,6 +897,7 @@ e_copilot_pane_load_url (ECopilotPane *self,
 	g_return_if_fail (url != NULL && *url != '\0');
 
 	ensure_webview (self);
+	self->prewarming = FALSE;
 
 	g_free (self->current_url);
 	self->current_url = g_strdup (url);

@@ -33,6 +33,7 @@ struct _ECopilotShellViewExt {
 
 	GCancellable *resolve_cancellable;
 	guint debounce_id;
+	guint prewarm_id;
 	gint saved_pane_width;
 	gboolean syncing_action;
 	gboolean restore_todo_on_close;
@@ -365,6 +366,18 @@ on_pane_auto_follow_changed (ECopilotPane *pane, gboolean auto_follow, gpointer 
 	save_state (self);
 }
 
+static gboolean
+on_prewarm_timeout (gpointer user_data)
+{
+	ECopilotShellViewExt *self = E_COPILOT_SHELL_VIEW_EXT (user_data);
+	self->prewarm_id = 0;
+
+	if (self->copilot_pane && !gtk_widget_get_visible (GTK_WIDGET (self->copilot_pane))) {
+		e_copilot_pane_prewarm (self->copilot_pane);
+	}
+	return G_SOURCE_REMOVE;
+}
+
 static void
 attach_pane_if_ready (ECopilotShellViewExt *self)
 {
@@ -422,6 +435,11 @@ attach_pane_if_ready (ECopilotShellViewExt *self)
 		g_signal_connect_object (self->mail_reader, "message-loaded",
 		                         G_CALLBACK (on_message_loaded), self, 0);
 	}
+
+	/* Pre-warm OWA + Copilot quietly 3 seconds after Evolution starts so the
+	 * very first Copilot open is fast (~0.5-1s) and immediately grounded. */
+	if (!self->prewarm_id)
+		self->prewarm_id = g_timeout_add_seconds (3, on_prewarm_timeout, self);
 }
 
 static void
@@ -629,6 +647,10 @@ e_copilot_shell_view_ext_dispose (GObject *object)
 	if (self->debounce_id) {
 		g_source_remove (self->debounce_id);
 		self->debounce_id = 0;
+	}
+	if (self->prewarm_id) {
+		g_source_remove (self->prewarm_id);
+		self->prewarm_id = 0;
 	}
 	if (self->resolve_cancellable) {
 		g_cancellable_cancel (self->resolve_cancellable);

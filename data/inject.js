@@ -34,6 +34,7 @@
   let clickedButtonAt = 0;
   let desiredPath = '';
   let repushedAt = 0;
+  let prewarmMode = false;
 
   function currentReadingPaneSig() {
     const body = document.querySelector('[aria-label="Message body"]');
@@ -215,6 +216,37 @@
 
     const now = Date.now();
 
+    // Pre-warm mode: boot OWA + Copilot iframe quietly in the background while pane is hidden
+    if (prewarmMode) {
+      const btn = findCopilotButton();
+      if (!btn) {
+        if (attempts < 100) {
+          attempts++;
+          pollTimer = setTimeout(tick, 300);
+        }
+        return;
+      }
+      const iframe = findCopilotIframe();
+      const ir = iframe ? iframe.getBoundingClientRect() : null;
+      // When pre-warming inside a hidden GTK widget, viewport may be 0x0 until first shown
+      const iframeReady = !!(iframe && (window.innerWidth === 0 || (ir && ir.width >= 100 && ir.height >= 100)));
+      if (!iframeReady) {
+        if (!clickedButtonAt || now - clickedButtonAt > 6000) {
+          clickedButtonAt = now;
+          btn.click();
+        }
+        if (attempts < 120) {
+          attempts++;
+          pollTimer = setTimeout(tick, 300);
+        }
+        return;
+      }
+      promoteIframe(iframe);
+      prewarmMode = false;
+      post('prewarmed', 'OWA + Copilot pre-warmed (vw=' + window.innerWidth + ')');
+      return;
+    }
+
     // Step 1: Wait for message reading pane body to finish rendering before opening Copilot
     const btn = findCopilotButton();
     const matchedSel = isMessageRenderedInReadingPane();
@@ -245,12 +277,14 @@
       msgReadySince = now;
     }
 
-    // Wait 750ms after the real Message body mounts so OWA registers active message context
+    // Wait 750ms after the real Message body mounts so OWA registers active message context.
+    // Never short-circuit via attempts limit right after a re-push — give the email body time to render!
+    const repushSettled = !repushedAt || (now - repushedAt >= 4500);
     const waitedEnoughForMsg =
-      (msgReadySince && now - msgReadySince >= 750) || attempts >= 60;
+      (msgReadySince && now - msgReadySince >= 750) || (attempts >= 75 && repushSettled);
 
     if (!btn || !waitedEnoughForMsg) {
-      if (attempts < 95) {
+      if (attempts < 110) {
         attempts++;
         post('loading', msgReady
           ? 'Settling email context...'
@@ -307,11 +341,24 @@
         this.startIsolation(paneWidth);
       }
     },
+    startPrewarm: function (px) {
+      if (typeof px === 'number' && px >= 280) paneWidth = Math.round(px);
+      prewarmMode = true;
+      peekMode = false;
+      stopPolling();
+      if (OWA_HOST_RE.test(location.hostname || '')) {
+        document.documentElement.classList.add(LOADING_CLASS);
+      }
+      attempts = 0;
+      clickedButtonAt = 0;
+      pollTimer = setTimeout(tick, 400);
+    },
     startIsolation: function (px, targetUrl) {
       if (typeof px === 'number' && px >= 280) paneWidth = Math.round(px);
       if (targetUrl) {
         try { desiredPath = new URL(targetUrl).pathname; } catch (_) { desiredPath = ''; }
       }
+      prewarmMode = false;
       peekMode = false;
       stopPolling();
       if (OWA_HOST_RE.test(location.hostname || '')) {
@@ -325,6 +372,7 @@
     },
     navigateFast: function (targetUrl, px) {
       if (typeof px === 'number' && px >= 280) paneWidth = Math.round(px);
+      prewarmMode = false;
       stopPolling();
 
       if (!OWA_HOST_RE.test(location.hostname || '')) {

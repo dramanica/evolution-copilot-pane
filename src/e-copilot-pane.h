@@ -10,6 +10,8 @@ G_DECLARE_FINAL_TYPE (ECopilotPane, e_copilot_pane, E, COPILOT_PANE, GtkBox)
 
 GtkWidget *e_copilot_pane_new (void);
 
+void e_copilot_pane_prewarm (ECopilotPane *pane);
+
 void e_copilot_pane_load_url (ECopilotPane *pane,
                               const gchar *url,
                               const gchar *subject_hint);
