@@ -276,6 +276,10 @@ show_cover (ECopilotPane *self, const gchar *text, gboolean spinning)
 		gtk_spinner_stop (GTK_SPINNER (self->cover_spinner));
 		gtk_widget_hide (self->cover_spinner);
 	}
+	/* Keep scroller/WebView mapped at 1800px for layout, but visually invisible
+	 * so OWA page transitions never bleed through Wayland EGL compositing. */
+	if (self->scroller)
+		gtk_widget_set_opacity (self->scroller, 0.0);
 	gtk_widget_show (self->loading_cover);
 }
 
@@ -284,6 +288,8 @@ hide_cover (ECopilotPane *self)
 {
 	gtk_spinner_stop (GTK_SPINNER (self->cover_spinner));
 	gtk_widget_hide (self->loading_cover);
+	if (self->scroller)
+		gtk_widget_set_opacity (self->scroller, 1.0);
 }
 
 static void
@@ -380,10 +386,13 @@ on_load_changed (WebKitWebView *view,
 	const gchar *uri = webkit_web_view_get_uri (view);
 
 	if (event == WEBKIT_LOAD_COMMITTED && uri) {
-		/* If redirected to Microsoft login, let login form fit pane cleanly */
-		if (strstr (uri, "login.microsoftonline.com") ||
-		    strstr (uri, "login.live.com") ||
-		    strstr (uri, "cam.ac.uk")) {
+		/* Ignore brief device.login.microsoftonline.com silent SSO bounce;
+		 * only drop the loading cover for interactive login pages. */
+		gboolean is_silent_sso = (strstr (uri, "device.login.microsoftonline.com") != NULL);
+		if (!is_silent_sso &&
+		    (strstr (uri, "login.microsoftonline.com") ||
+		     strstr (uri, "login.live.com") ||
+		     strstr (uri, "cam.ac.uk"))) {
 			self->auth_mode = TRUE;
 			set_layout_mode (self, LAYOUT_FIT_AUTH);
 			hide_cover (self);
@@ -560,7 +569,7 @@ ensure_webview (ECopilotPane *self)
 		WebKitUserScript *script = webkit_user_script_new (
 			js_text,
 			WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
-			WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END,
+			WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START,
 			NULL, NULL);
 		webkit_user_content_manager_add_script (self->ucm, script);
 		webkit_user_script_unref (script);

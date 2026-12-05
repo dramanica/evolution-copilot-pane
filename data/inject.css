@@ -2,6 +2,18 @@
  * User override path: ~/.config/evolution/copilot-pane/inject.css
  */
 
+/* Clean blank curtain from millisecond 0 while OWA loads/switches messages */
+html.evo-copilot-loading::after {
+  content: "" !important;
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  background: #ffffff !important;
+  z-index: 2147483646 !important;
+  pointer-events: none !important;
+}
+
 html.evo-copilot-isolated,
 body.evo-copilot-isolated {
   overflow: hidden !important;

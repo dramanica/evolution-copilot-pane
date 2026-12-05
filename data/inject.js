@@ -15,9 +15,16 @@
   const MARK_ATTR = 'data-evo-copilot-promoted';
   const ANC_ATTR = 'data-evo-copilot-ancestor';
   const BODY_CLASS = 'evo-copilot-isolated';
+  const LOADING_CLASS = 'evo-copilot-loading';
 
-  const AUTH_HOST_RE = /(^|\.)(login\.microsoftonline\.com|login\.live\.com|login\.microsoft\.com|device\.login\.microsoftonline\.com|cam\.ac\.uk|shibboleth)$/i;
+  const AUTH_HOST_RE = /(^|\.)(login\.microsoftonline\.com|login\.live\.com|login\.microsoft\.com|cam\.ac\.uk|shibboleth)$/i;
+  const SILENT_SSO_HOST_RE = /(^|\.)device\.login\.microsoftonline\.com$/i;
   const OWA_HOST_RE = /(^|\.)(outlook\.cloud\.microsoft|outlook\.office\.com|outlook\.office365\.com)$/i;
+
+  // Immediately curtain OWA at DOCUMENT_START so OWA chrome never flashes during load/switch
+  if (OWA_HOST_RE.test(location.hostname || '')) {
+    document.documentElement.classList.add(LOADING_CLASS);
+  }
 
   let pollTimer = null;
   let attempts = 0;
@@ -38,6 +45,7 @@
 
   function clearIsolation() {
     document.documentElement.classList.remove(BODY_CLASS);
+    document.documentElement.classList.remove(LOADING_CLASS);
     document.body && document.body.classList.remove(BODY_CLASS);
     document.querySelectorAll('[' + MARK_ATTR + ']').forEach(el => el.removeAttribute(MARK_ATTR));
     document.querySelectorAll('[' + ANC_ATTR + ']').forEach(el => el.removeAttribute(ANC_ATTR));
@@ -142,6 +150,17 @@
     if (peekMode) return;
 
     const host = location.hostname || '';
+    if (SILENT_SSO_HOST_RE.test(host)) {
+      // Transient device SSO bounce — keep loading cover up unless it stalls
+      if (attempts < 10) {
+        attempts++;
+        pollTimer = setTimeout(tick, 400);
+        return;
+      }
+      clearIsolation();
+      post('auth', host);
+      return;
+    }
     if (AUTH_HOST_RE.test(host)) {
       clearIsolation();
       post('auth', host);
@@ -235,6 +254,9 @@
       if (typeof px === 'number' && px >= 280) paneWidth = Math.round(px);
       peekMode = false;
       stopPolling();
+      if (OWA_HOST_RE.test(location.hostname || '')) {
+        document.documentElement.classList.add(LOADING_CLASS);
+      }
       attempts = 0;
       msgReadySince = 0;
       clickedButtonAt = 0;
