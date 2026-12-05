@@ -228,10 +228,10 @@ set_pane_visible (ECopilotShellViewExt *self,
 		gtk_widget_show (GTK_WIDGET (self->copilot_pane));
 		if (!was_visible && self->paned) {
 			gint total_w = gtk_widget_get_allocated_width (self->paned);
-			if (total_w > self->saved_pane_width + 250) {
-				gtk_paned_set_position (GTK_PANED (self->paned),
-				                        total_w - self->saved_pane_width);
-			}
+			gint target_pos = MAX (300, total_w - self->saved_pane_width);
+			g_message ("evolution-copilot-pane: showing pane (total_w=%d, target_pos=%d)", total_w, target_pos);
+			if (total_w > 500)
+				gtk_paned_set_position (GTK_PANED (self->paned), target_pos);
 		}
 		if (load_now)
 			load_current_message_into_pane (self);
@@ -408,8 +408,12 @@ on_action_copilot_toggle_activate (EUIAction *action,
                                    GVariant *parameter,
                                    gpointer user_data)
 {
-	gboolean current = e_ui_action_get_active (action);
-	e_ui_action_set_active (action, !current);
+	ECopilotShellViewExt *self = E_COPILOT_SHELL_VIEW_EXT (user_data);
+	gboolean next_active = !e_ui_action_get_active (action);
+
+	g_message ("evolution-copilot-pane: toggle activated -> %d", next_active);
+	attach_pane_if_ready (self);
+	set_pane_visible (self, next_active, next_active);
 }
 
 static void
