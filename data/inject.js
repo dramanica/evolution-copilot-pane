@@ -17,7 +17,7 @@
   const BODY_CLASS = 'evo-copilot-isolated';
   const LOADING_CLASS = 'evo-copilot-loading';
 
-  const AUTH_HOST_RE = /(^|\.)(login\.microsoftonline\.com|login\.live\.com|login\.microsoft\.com|cam\.ac\.uk|shibboleth)$/i;
+  const AUTH_HOST_RE = /(^|\.)(login\.microsoftonline\.com|login\.live\.com|login\.microsoft\.com|shibboleth|adfs|okta\.com|duosecurity\.com)$/i;
   const SILENT_SSO_HOST_RE = /(^|\.)device\.login\.microsoftonline\.com$/i;
   const OWA_HOST_RE = /(^|\.)(outlook\.cloud\.microsoft|outlook\.office\.com|outlook\.office365\.com)$/i;
 

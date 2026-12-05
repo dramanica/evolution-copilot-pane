@@ -171,7 +171,8 @@ is_microsoft_or_auth_host (const gchar *uri)
 		"office.com",
 		"office365.com",
 		"live.com",
-		"cam.ac.uk",
+		"duosecurity.com",
+		"okta.com",
 		NULL
 	};
 
@@ -194,6 +195,14 @@ is_microsoft_or_auth_host (const gchar *uri)
 				allowed = TRUE;
 				break;
 			}
+		}
+		if (!allowed) {
+			gchar *lower = g_ascii_strdown (host, -1);
+			if (strstr (lower, "login") || strstr (lower, "sso") ||
+			    strstr (lower, "idp") || strstr (lower, "shibboleth") ||
+			    strstr (lower, "adfs"))
+				allowed = TRUE;
+			g_free (lower);
 		}
 	}
 	g_uri_unref (guri);
@@ -413,7 +422,8 @@ on_load_changed (WebKitWebView *view,
 		if (!is_silent_sso &&
 		    (strstr (uri, "login.microsoftonline.com") ||
 		     strstr (uri, "login.live.com") ||
-		     strstr (uri, "cam.ac.uk"))) {
+		     strstr (uri, "shibboleth") ||
+		     strstr (uri, "adfs"))) {
 			self->auth_mode = TRUE;
 			set_layout_mode (self, LAYOUT_FIT_AUTH);
 			hide_cover (self);
