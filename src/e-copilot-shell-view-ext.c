@@ -25,6 +25,7 @@ struct _ECopilotShellViewExt {
 	EMailReader *mail_reader;
 	ECopilotResolver *resolver;
 	EUIAction *toggle_action;
+	EUIAction *todo_btn_action;
 
 	CamelFolder *current_folder;
 	gchar *current_uid;
@@ -36,7 +37,9 @@ struct _ECopilotShellViewExt {
 	guint prewarm_id;
 	gint saved_pane_width;
 	gboolean syncing_action;
+	gboolean syncing_todo_action;
 	gboolean restore_todo_on_close;
+	gboolean pending_startup_todo_restore;
 };
 
 G_DEFINE_DYNAMIC_TYPE (ECopilotShellViewExt, e_copilot_shell_view_ext, E_TYPE_EXTENSION)
@@ -65,6 +68,11 @@ load_saved_state (ECopilotShellViewExt *self)
 		if (!err && self->copilot_pane)
 			e_copilot_pane_set_auto_follow (self->copilot_pane, af);
 		g_clear_error (&err);
+
+		gboolean restore_todo = g_key_file_get_boolean (kf, "pane", "restore_todo_on_close", &err);
+		if (!err && restore_todo)
+			self->pending_startup_todo_restore = TRUE;
+		g_clear_error (&err);
 	}
 	g_key_file_unref (kf);
 	g_free (path);
@@ -80,6 +88,7 @@ save_state (ECopilotShellViewExt *self)
 
 	g_mkdir_with_parents (dir, 0700);
 	g_key_file_set_integer (kf, "pane", "width", self->saved_pane_width);
+	g_key_file_set_boolean (kf, "pane", "restore_todo_on_close", self->restore_todo_on_close);
 	if (self->copilot_pane) {
 		g_key_file_set_boolean (kf, "pane", "auto_follow",
 		                        e_copilot_pane_get_auto_follow (self->copilot_pane));
@@ -246,6 +255,40 @@ is_todo_bar_active (ECopilotShellViewExt *self)
 }
 
 static void
+sync_todo_button_state (ECopilotShellViewExt *self)
+{
+	if (!self->todo_btn_action || self->syncing_todo_action)
+		return;
+
+	self->syncing_todo_action = TRUE;
+	e_ui_action_set_active (self->todo_btn_action, is_todo_bar_active (self));
+	self->syncing_todo_action = FALSE;
+}
+
+static void
+on_native_todo_active_notify (GObject *object,
+                              GParamSpec *pspec,
+                              gpointer user_data)
+{
+	ECopilotShellViewExt *self = E_COPILOT_SHELL_VIEW_EXT (user_data);
+	sync_todo_button_state (self);
+}
+
+static void
+on_shell_prepare_for_quit (EShell *shell,
+                           EActivity *activity,
+                           gpointer user_data)
+{
+	ECopilotShellViewExt *self = E_COPILOT_SHELL_VIEW_EXT (user_data);
+
+	if (self->restore_todo_on_close) {
+		self->restore_todo_on_close = FALSE;
+		set_todo_bar_active (self, TRUE);
+		save_state (self);
+	}
+}
+
+static void
 set_pane_visible (ECopilotShellViewExt *self,
                   gboolean visible,
                   gboolean load_now)
@@ -258,12 +301,13 @@ set_pane_visible (ECopilotShellViewExt *self,
 		if (!was_visible && is_todo_bar_active (self)) {
 			self->restore_todo_on_close = TRUE;
 			set_todo_bar_active (self, FALSE);
+			save_state (self);
 		}
 		gtk_widget_show (GTK_WIDGET (self->copilot_pane));
 		if (!was_visible && self->paned) {
 			gint total_w = gtk_widget_get_allocated_width (self->paned);
 			gint target_pos = MAX (300, total_w - self->saved_pane_width);
-			g_message ("evolution-copilot-pane: showing pane (total_w=%d, target_pos=%d)", total_w, target_pos);
+			g_debug ("evolution-copilot-pane: showing pane (total_w=%d, target_pos=%d)", total_w, target_pos);
 			if (total_w > 500)
 				gtk_paned_set_position (GTK_PANED (self->paned), target_pos);
 		}
@@ -274,14 +318,16 @@ set_pane_visible (ECopilotShellViewExt *self,
 			gint pane_w = gtk_widget_get_allocated_width (GTK_WIDGET (self->copilot_pane));
 			if (pane_w >= 340 && pane_w <= 1200)
 				self->saved_pane_width = pane_w;
-			save_state (self);
 		}
 		gtk_widget_hide (GTK_WIDGET (self->copilot_pane));
 		if (self->restore_todo_on_close) {
 			self->restore_todo_on_close = FALSE;
 			set_todo_bar_active (self, TRUE);
 		}
+		save_state (self);
 	}
+
+	sync_todo_button_state (self);
 
 	if (self->toggle_action && !self->syncing_action) {
 		self->syncing_action = TRUE;
@@ -405,8 +451,21 @@ attach_pane_if_ready (ECopilotShellViewExt *self)
 	shell = e_shell_window_get_shell (shell_window);
 	self->resolver = e_copilot_resolver_new (e_shell_get_registry (shell));
 
+	g_signal_connect_object (shell, "prepare-for-quit",
+	                         G_CALLBACK (on_shell_prepare_for_quit), self, 0);
+
 	self->copilot_pane = E_COPILOT_PANE (e_copilot_pane_new ());
 	load_saved_state (self);
+
+	/* If Evolution exited/crashed while Copilot had temporarily hidden the To-Do Bar,
+	 * restore the To-Do Bar automatically on startup. */
+	if (self->pending_startup_todo_restore) {
+		self->pending_startup_todo_restore = FALSE;
+		self->restore_todo_on_close = FALSE;
+		set_todo_bar_active (self, TRUE);
+		save_state (self);
+	}
+	sync_todo_button_state (self);
 
 	g_signal_connect (self->copilot_pane, "sync-requested",
 	                  G_CALLBACK (on_pane_sync_requested), self);
@@ -430,7 +489,7 @@ attach_pane_if_ready (ECopilotShellViewExt *self)
 
 	/* Find EMailReader inside orig_child and listen for selected/loaded emails */
 	self->mail_reader = find_mail_reader_recursive (orig_child);
-	g_message ("evolution-copilot-pane: pane attached (mail_reader=%p)", (gpointer) self->mail_reader);
+	g_debug ("evolution-copilot-pane: pane attached (mail_reader=%p)", (gpointer) self->mail_reader);
 	if (self->mail_reader) {
 		g_signal_connect_object (self->mail_reader, "message-loaded",
 		                         G_CALLBACK (on_message_loaded), self, 0);
@@ -466,9 +525,48 @@ on_action_copilot_toggle_activate (EUIAction *action,
 	ECopilotShellViewExt *self = E_COPILOT_SHELL_VIEW_EXT (user_data);
 	gboolean next_active = !e_ui_action_get_active (action);
 
-	g_message ("evolution-copilot-pane: toggle activated -> %d", next_active);
+	g_debug ("evolution-copilot-pane: toggle activated -> %d", next_active);
 	attach_pane_if_ready (self);
 	set_pane_visible (self, next_active, next_active);
+}
+
+static void
+apply_todo_bar_toggle (ECopilotShellViewExt *self, gboolean next_active)
+{
+	if (next_active && self->copilot_pane &&
+	    gtk_widget_get_visible (GTK_WIDGET (self->copilot_pane))) {
+		/* Close Copilot cleanly without double-toggling To-Do Bar */
+		self->restore_todo_on_close = FALSE;
+		set_pane_visible (self, FALSE, FALSE);
+	}
+	set_todo_bar_active (self, next_active);
+	sync_todo_button_state (self);
+}
+
+static void
+on_action_todo_toggle_state (EUIAction *action,
+                             GVariant *state,
+                             gpointer user_data)
+{
+	ECopilotShellViewExt *self = E_COPILOT_SHELL_VIEW_EXT (user_data);
+	gboolean active = g_variant_get_boolean (state);
+
+	e_ui_action_set_state (action, state);
+	if (self->syncing_todo_action)
+		return;
+
+	apply_todo_bar_toggle (self, active);
+}
+
+static void
+on_action_todo_toggle_activate (EUIAction *action,
+                                GVariant *parameter,
+                                gpointer user_data)
+{
+	ECopilotShellViewExt *self = E_COPILOT_SHELL_VIEW_EXT (user_data);
+	gboolean next_active = !is_todo_bar_active (self);
+
+	apply_todo_bar_toggle (self, next_active);
 }
 
 static void
@@ -492,6 +590,7 @@ setup_ui_if_ready (ECopilotShellViewExt *self, EShellView *shell_view)
 		"<eui>"
 		"  <headerbar id='main-headerbar'>"
 		"    <end>"
+		"      <item action='copilot-todo-bar-toggle'/>"
 		"      <item action='copilot-pane-toggle'/>"
 		"    </end>"
 		"  </headerbar>"
@@ -506,11 +605,13 @@ setup_ui_if_ready (ECopilotShellViewExt *self, EShellView *shell_view)
 		"  </menu>"
 		"  <toolbar id='main-toolbar-with-headerbar'>"
 		"    <placeholder id='mail-toolbar-common'>"
+		"      <item action='copilot-todo-bar-toggle'/>"
 		"      <item action='copilot-pane-toggle'/>"
 		"    </placeholder>"
 		"  </toolbar>"
 		"  <toolbar id='main-toolbar-without-headerbar'>"
 		"    <placeholder id='mail-toolbar-common'>"
+		"      <item action='copilot-todo-bar-toggle'/>"
 		"      <item action='copilot-pane-toggle'/>"
 		"    </placeholder>"
 		"  </toolbar>"
@@ -527,6 +628,17 @@ setup_ui_if_ready (ECopilotShellViewExt *self, EShellView *shell_view)
 		"</eui>";
 
 	static const EUIActionEntry entries[] = {
+		{
+			"copilot-todo-bar-toggle",
+			"x-office-calendar-symbolic",
+			"_To-Do Bar",
+			NULL,
+			"Show or hide the To-Do / Calendar side pane",
+			on_action_todo_toggle_activate,
+			NULL,
+			"false",
+			on_action_todo_toggle_state
+		},
 		{
 			"copilot-pane-toggle",
 			"evolution-copilot",
@@ -570,9 +682,20 @@ setup_ui_if_ready (ECopilotShellViewExt *self, EShellView *shell_view)
 		self,
 		eui);
 	self->toggle_action = e_ui_manager_get_action (ui_manager, "copilot-pane-toggle");
+	self->todo_btn_action = e_ui_manager_get_action (ui_manager, "copilot-todo-bar-toggle");
 	e_ui_manager_thaw (ui_manager);
 
-	g_message ("evolution-copilot-pane: registered UI actions (toggle_action=%p)", (gpointer) self->toggle_action);
+	/* Keep our To-Do Bar toolbar button synced with Evolution's native mail-to-do-bar */
+	{
+		EUIAction *native_todo = e_ui_manager_get_action (ui_manager, "mail-to-do-bar");
+		if (native_todo) {
+			g_signal_connect_object (native_todo, "notify::active",
+			                         G_CALLBACK (on_native_todo_active_notify), self, 0);
+		}
+	}
+	sync_todo_button_state (self);
+
+	g_debug ("evolution-copilot-pane: registered UI actions (toggle_action=%p)", (gpointer) self->toggle_action);
 	attach_pane_if_ready (self);
 }
 
@@ -610,7 +733,7 @@ e_copilot_shell_view_ext_constructed (GObject *object)
 	if (g_strcmp0 (e_shell_view_get_name (shell_view), "mail") != 0)
 		return;
 
-	g_message ("evolution-copilot-pane: attached to mail EShellView");
+	g_debug ("evolution-copilot-pane: attached to mail EShellView");
 
 	/* Register our bundled Copilot SVG icon directory with GTK's default icon theme */
 	{
