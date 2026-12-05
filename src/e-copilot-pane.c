@@ -243,6 +243,7 @@ set_layout_mode (ECopilotPane *self, PaneLayoutMode mode)
 
 	if (mode == LAYOUT_VIRTUAL_ISOLATED) {
 		gtk_widget_set_size_request (GTK_WIDGET (self->webview), VIRTUAL_OWA_WIDTH, -1);
+		gtk_scrolled_window_set_overlay_scrolling (GTK_SCROLLED_WINDOW (self->scroller), TRUE);
 		gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (self->scroller),
 		                                GTK_POLICY_EXTERNAL, GTK_POLICY_NEVER);
 		GtkAdjustment *hadj = gtk_scrolled_window_get_hadjustment (GTK_SCROLLED_WINDOW (self->scroller));
@@ -250,10 +251,15 @@ set_layout_mode (ECopilotPane *self, PaneLayoutMode mode)
 			gtk_adjustment_set_value (hadj, 0.0);
 	} else if (mode == LAYOUT_VIRTUAL_PEEK) {
 		gtk_widget_set_size_request (GTK_WIDGET (self->webview), VIRTUAL_OWA_WIDTH, -1);
+		gtk_scrolled_window_set_overlay_scrolling (GTK_SCROLLED_WINDOW (self->scroller), FALSE);
 		gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (self->scroller),
 		                                GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
+		GtkAdjustment *hadj = gtk_scrolled_window_get_hadjustment (GTK_SCROLLED_WINDOW (self->scroller));
+		if (hadj)
+			gtk_adjustment_set_value (hadj, 520.0);
 	} else {
 		gtk_widget_set_size_request (GTK_WIDGET (self->webview), -1, -1);
+		gtk_scrolled_window_set_overlay_scrolling (GTK_SCROLLED_WINDOW (self->scroller), TRUE);
 		gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (self->scroller),
 		                                GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
 	}

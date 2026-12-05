@@ -73,22 +73,47 @@
     if (isSelectPromptShowing()) return false;
     const selectors = [
       '[aria-label="Message body"]',
-      '[aria-label="Email message"]',
-      '[data-app-section="ConversationContainer"] [role="document"]',
-      '[data-app-section="ConversationContainer"] .allowTextSelection',
-      '[role="main"] [role="document"]',
+      '#ReadingPaneContainerId [aria-label="Email message"]',
       '#ReadingPaneContainerId [role="document"]',
       '#ReadingPaneContainerId .allowTextSelection',
       '[aria-label="Reading Pane"] [role="document"]',
+      '[data-app-section="ConversationContainer"] [role="document"]',
     ];
     for (const sel of selectors) {
       const el = document.querySelector(sel);
       if (el) {
         const r = el.getBoundingClientRect();
-        if (r.width >= 150 && r.height >= 40) return true;
+        if (r.width >= 150 && r.height >= 40) return sel;
       }
     }
-    return false;
+    return '';
+  }
+
+  function collectDiagnostics() {
+    const rp = document.querySelector('#ReadingPaneContainerId') || document.querySelector('[aria-label="Reading Pane"]');
+    const rpR = rp ? rp.getBoundingClientRect() : null;
+    const body = document.querySelector('[aria-label="Message body"]');
+    const bodyR = body ? body.getBoundingClientRect() : null;
+    const selRow = document.querySelector('[role="option"][aria-selected="true"], [aria-selected="true"]');
+    const copilotBtns = Array.from(document.querySelectorAll('button[aria-label*="copilot" i], button[aria-label*="summar" i], [id*="copilot" i]'))
+      .filter(el => el.tagName === 'BUTTON')
+      .map(el => ({
+        id: el.id || '',
+        label: (el.getAttribute('aria-label') || '').slice(0, 60),
+        w: Math.round(el.getBoundingClientRect().width),
+        x: Math.round(el.getBoundingClientRect().x),
+      }))
+      .slice(0, 10);
+    return JSON.stringify({
+      vw: window.innerWidth,
+      path: location.pathname.split('/').slice(0, 4).join('/'),
+      rpW: rpR ? Math.round(rpR.width) : 0,
+      rpH: rpR ? Math.round(rpR.height) : 0,
+      bodyW: bodyR ? Math.round(bodyR.width) : 0,
+      bodyH: bodyR ? Math.round(bodyR.height) : 0,
+      hasSelectedRow: !!selRow,
+      copilotBtns,
+    });
   }
 
   function promoteIframe(iframe) {
@@ -137,14 +162,15 @@
     const now = Date.now();
 
     // Step 1: Wait for message reading pane to finish rendering before opening Copilot
-    const msgReady = isMessageRenderedInReadingPane();
+    const matchedSel = isMessageRenderedInReadingPane();
+    const msgReady = !!matchedSel;
     if (msgReady && !msgReadySince) {
       msgReadySince = now;
     }
 
-    // Wait 900ms after the reading pane mounts so OWA registers active message context
+    // Wait 1200ms after the reading pane mounts so OWA registers active message context
     const waitedEnoughForMsg =
-      (msgReadySince && now - msgReadySince >= 900) || attempts >= 24;
+      (msgReadySince && now - msgReadySince >= 1200) || attempts >= 24;
 
     const btn = findCopilotButton();
     if (!btn || !waitedEnoughForMsg) {
@@ -155,7 +181,7 @@
           : (isSelectPromptShowing() ? 'Waiting for email to open in Outlook...' : 'Loading email in Outlook...'));
         pollTimer = setTimeout(tick, 500);
       } else {
-        post('timeout', 'Timed out waiting for Outlook message & Copilot button (msgReady=' + msgReady + ', hasBtn=' + !!btn + ').');
+        post('timeout', 'Timed out waiting for Outlook message & Copilot button. ' + collectDiagnostics());
       }
       return;
     }
@@ -176,16 +202,15 @@
         attempts++;
         pollTimer = setTimeout(tick, 500);
       } else {
-        post('timeout', 'Copilot panel did not open.');
+        post('timeout', 'Copilot panel did not open. ' + collectDiagnostics());
       }
       return;
     }
 
     // Step 3: Promote ONLY the Copilot iframe
-    const mainEl = document.querySelector('[role="main"]');
-    const mainW = mainEl ? Math.round(mainEl.getBoundingClientRect().width) : 0;
+    const diag = collectDiagnostics();
     promoteIframe(iframe);
-    post('ready', 'Copilot ready (vw=' + window.innerWidth + ', mainW=' + mainW + ', msgReady=' + msgReady + ', clicked=' + !!clickedButtonAt + ', path=' + location.pathname.split('/').slice(0, 4).join('/') + ')');
+    post('ready', 'sel=' + matchedSel + ' clicked=' + !!clickedButtonAt + ' diag=' + diag);
   }
 
   window.__evoCopilot = {
