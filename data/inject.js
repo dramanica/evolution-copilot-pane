@@ -182,8 +182,10 @@
     }
 
     // Step 3: Promote ONLY the Copilot iframe
+    const mainEl = document.querySelector('[role="main"]');
+    const mainW = mainEl ? Math.round(mainEl.getBoundingClientRect().width) : 0;
     promoteIframe(iframe);
-    post('ready', 'Copilot ready (msgReady=' + msgReady + ', clicked=' + !!clickedButtonAt + ', path=' + location.pathname.split('/').slice(0, 4).join('/') + ')');
+    post('ready', 'Copilot ready (vw=' + window.innerWidth + ', mainW=' + mainW + ', msgReady=' + msgReady + ', clicked=' + !!clickedButtonAt + ', path=' + location.pathname.split('/').slice(0, 4).join('/') + ')');
   }
 
   window.__evoCopilot = {

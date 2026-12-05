@@ -8,7 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define VIRTUAL_OWA_WIDTH 1200
+#define VIRTUAL_OWA_WIDTH 1800
 #define COPILOT_USER_AGENT \
 	"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " \
 	"AppleWebKit/605.1.15 (KHTML, like Gecko) " \
@@ -229,19 +229,29 @@ get_visible_pane_width (ECopilotPane *self)
 	return (w > 200) ? w : 460;
 }
 
+typedef enum {
+	LAYOUT_VIRTUAL_ISOLATED = 0, /* 1800px virtual desktop clipped to paneWidth (no scrollbar) */
+	LAYOUT_VIRTUAL_PEEK,         /* 1800px virtual desktop with scrollbars so reading pane stays mounted */
+	LAYOUT_FIT_AUTH              /* Fit pane width for centered Entra ID login card */
+} PaneLayoutMode;
+
 static void
-set_virtual_desktop_mode (ECopilotPane *self, gboolean virtual_desktop)
+set_layout_mode (ECopilotPane *self, PaneLayoutMode mode)
 {
 	if (!self->webview)
 		return;
 
-	if (virtual_desktop) {
+	if (mode == LAYOUT_VIRTUAL_ISOLATED) {
 		gtk_widget_set_size_request (GTK_WIDGET (self->webview), VIRTUAL_OWA_WIDTH, -1);
 		gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (self->scroller),
 		                                GTK_POLICY_EXTERNAL, GTK_POLICY_NEVER);
 		GtkAdjustment *hadj = gtk_scrolled_window_get_hadjustment (GTK_SCROLLED_WINDOW (self->scroller));
 		if (hadj)
 			gtk_adjustment_set_value (hadj, 0.0);
+	} else if (mode == LAYOUT_VIRTUAL_PEEK) {
+		gtk_widget_set_size_request (GTK_WIDGET (self->webview), VIRTUAL_OWA_WIDTH, -1);
+		gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (self->scroller),
+		                                GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
 	} else {
 		gtk_widget_set_size_request (GTK_WIDGET (self->webview), -1, -1);
 		gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (self->scroller),
@@ -321,7 +331,7 @@ on_script_message_received (WebKitUserContentManager *ucm,
 			if (g_strcmp0 (state, "ready") == 0) {
 				self->auth_mode = FALSE;
 				if (!self->peek_mode)
-					set_virtual_desktop_mode (self, TRUE);
+					set_layout_mode (self, LAYOUT_VIRTUAL_ISOLATED);
 				hide_cover (self);
 				show_banner (self, NULL);
 				if (self->current_subject && *self->current_subject)
@@ -330,7 +340,7 @@ on_script_message_received (WebKitUserContentManager *ucm,
 					gtk_label_set_text (GTK_LABEL (self->status_label), "Copilot ready");
 			} else if (g_strcmp0 (state, "auth") == 0) {
 				self->auth_mode = TRUE;
-				set_virtual_desktop_mode (self, FALSE);
+				set_layout_mode (self, LAYOUT_FIT_AUTH);
 				hide_cover (self);
 				show_banner (self, "Sign in to Microsoft 365 to enable Copilot.");
 				gtk_label_set_text (GTK_LABEL (self->status_label), "Sign in required");
@@ -369,13 +379,13 @@ on_load_changed (WebKitWebView *view,
 		    strstr (uri, "login.live.com") ||
 		    strstr (uri, "cam.ac.uk")) {
 			self->auth_mode = TRUE;
-			set_virtual_desktop_mode (self, FALSE);
+			set_layout_mode (self, LAYOUT_FIT_AUTH);
 			hide_cover (self);
 			show_banner (self, "Sign in to Microsoft 365 to enable Copilot.");
 		} else if (!self->peek_mode &&
 		           (strstr (uri, "outlook.cloud.microsoft") || strstr (uri, "outlook.office.com"))) {
 			self->auth_mode = FALSE;
-			set_virtual_desktop_mode (self, TRUE);
+			set_layout_mode (self, LAYOUT_VIRTUAL_ISOLATED);
 		}
 	} else if (event == WEBKIT_LOAD_FINISHED && !self->peek_mode) {
 		gchar *js = g_strdup_printf (
@@ -569,7 +579,7 @@ ensure_webview (ECopilotPane *self)
 		NULL));
 	g_object_unref (settings);
 
-	set_virtual_desktop_mode (self, TRUE);
+	set_layout_mode (self, LAYOUT_VIRTUAL_ISOLATED);
 	gtk_widget_set_can_focus (GTK_WIDGET (self->webview), TRUE);
 
 	g_signal_connect (self->webview, "button-press-event", G_CALLBACK (on_webview_button_press), self);
@@ -620,10 +630,10 @@ on_peek_toggled (GtkToggleButton *btn, gpointer user_data)
 
 	if (self->peek_mode) {
 		hide_cover (self);
-		set_virtual_desktop_mode (self, FALSE);
+		set_layout_mode (self, LAYOUT_VIRTUAL_PEEK);
 		run_js_fire_and_forget (self, "window.__evoCopilot && window.__evoCopilot.setPeekMode(true);");
 	} else {
-		set_virtual_desktop_mode (self, TRUE);
+		set_layout_mode (self, LAYOUT_VIRTUAL_ISOLATED);
 		gchar *js = g_strdup_printf (
 			"window.__evoCopilot && window.__evoCopilot.setPaneWidth(%d);"
 			"window.__evoCopilot && window.__evoCopilot.setPeekMode(false);",
@@ -833,7 +843,7 @@ e_copilot_pane_load_url (ECopilotPane *self,
 
 	if (!self->peek_mode) {
 		self->auth_mode = FALSE;
-		set_virtual_desktop_mode (self, TRUE);
+		set_layout_mode (self, LAYOUT_VIRTUAL_ISOLATED);
 		show_cover (self, "Opening email in Copilot...", TRUE);
 	}
 	gtk_label_set_text (GTK_LABEL (self->status_label), "Loading email...");
