@@ -35,6 +35,7 @@ struct _ECopilotShellViewExt {
 	guint debounce_id;
 	gint saved_pane_width;
 	gboolean syncing_action;
+	gboolean restore_todo_on_close;
 };
 
 G_DEFINE_DYNAMIC_TYPE (ECopilotShellViewExt, e_copilot_shell_view_ext, E_TYPE_EXTENSION)
@@ -216,6 +217,34 @@ load_current_message_into_pane (ECopilotShellViewExt *self)
 }
 
 static void
+set_todo_bar_active (ECopilotShellViewExt *self, gboolean active)
+{
+	EShellView *shell_view = E_SHELL_VIEW (e_extension_get_extensible (E_EXTENSION (self)));
+	EUIManager *ui_manager = shell_view ? e_shell_view_get_ui_manager (shell_view) : NULL;
+	EUIAction *todo_action = ui_manager ? e_ui_manager_get_action (ui_manager, "mail-to-do-bar") : NULL;
+
+	if (!todo_action)
+		return;
+
+	if (e_ui_action_get_active (todo_action) == active)
+		return;
+
+	g_action_change_state (G_ACTION (todo_action), g_variant_new_boolean (active));
+	if (e_ui_action_get_active (todo_action) != active)
+		e_ui_action_set_active (todo_action, active);
+}
+
+static gboolean
+is_todo_bar_active (ECopilotShellViewExt *self)
+{
+	EShellView *shell_view = E_SHELL_VIEW (e_extension_get_extensible (E_EXTENSION (self)));
+	EUIManager *ui_manager = shell_view ? e_shell_view_get_ui_manager (shell_view) : NULL;
+	EUIAction *todo_action = ui_manager ? e_ui_manager_get_action (ui_manager, "mail-to-do-bar") : NULL;
+
+	return todo_action ? e_ui_action_get_active (todo_action) : FALSE;
+}
+
+static void
 set_pane_visible (ECopilotShellViewExt *self,
                   gboolean visible,
                   gboolean load_now)
@@ -225,6 +254,10 @@ set_pane_visible (ECopilotShellViewExt *self,
 
 	if (visible) {
 		gboolean was_visible = gtk_widget_get_visible (GTK_WIDGET (self->copilot_pane));
+		if (!was_visible && is_todo_bar_active (self)) {
+			self->restore_todo_on_close = TRUE;
+			set_todo_bar_active (self, FALSE);
+		}
 		gtk_widget_show (GTK_WIDGET (self->copilot_pane));
 		if (!was_visible && self->paned) {
 			gint total_w = gtk_widget_get_allocated_width (self->paned);
@@ -243,6 +276,10 @@ set_pane_visible (ECopilotShellViewExt *self,
 			save_state (self);
 		}
 		gtk_widget_hide (GTK_WIDGET (self->copilot_pane));
+		if (self->restore_todo_on_close) {
+			self->restore_todo_on_close = FALSE;
+			set_todo_bar_active (self, TRUE);
+		}
 	}
 
 	if (self->toggle_action && !self->syncing_action) {
@@ -451,17 +488,17 @@ setup_ui_if_ready (ECopilotShellViewExt *self, EShellView *shell_view)
 		"  </menu>"
 		"  <toolbar id='main-toolbar-with-headerbar'>"
 		"    <placeholder id='mail-toolbar-common'>"
-		"      <item action='copilot-pane-toggle' important='true'/>"
+		"      <item action='copilot-pane-toggle'/>"
 		"    </placeholder>"
 		"  </toolbar>"
 		"  <toolbar id='main-toolbar-without-headerbar'>"
 		"    <placeholder id='mail-toolbar-common'>"
-		"      <item action='copilot-pane-toggle' important='true'/>"
+		"      <item action='copilot-pane-toggle'/>"
 		"    </placeholder>"
 		"  </toolbar>"
 		"  <toolbar id='mail-preview-toolbar'>"
 		"    <placeholder id='mail-toolbar-common'>"
-		"      <item action='copilot-pane-open-message' important='true'/>"
+		"      <item action='copilot-pane-open-message'/>"
 		"    </placeholder>"
 		"  </toolbar>"
 		"  <menu id='mail-message-popup'>"
@@ -474,7 +511,7 @@ setup_ui_if_ready (ECopilotShellViewExt *self, EShellView *shell_view)
 	static const EUIActionEntry entries[] = {
 		{
 			"copilot-pane-toggle",
-			"user-available-symbolic",
+			"evolution-copilot",
 			"_Copilot",
 			"<Control><Alt>c",
 			"Show or hide the Outlook Copilot side pane for the current email",
@@ -485,7 +522,7 @@ setup_ui_if_ready (ECopilotShellViewExt *self, EShellView *shell_view)
 		},
 		{
 			"copilot-pane-open-message",
-			"user-available-symbolic",
+			"evolution-copilot",
 			"Open in _Copilot",
 			NULL,
 			"Open this email in the Outlook Copilot side pane",
@@ -557,6 +594,16 @@ e_copilot_shell_view_ext_constructed (GObject *object)
 
 	g_message ("evolution-copilot-pane: attached to mail EShellView");
 
+	/* Register our bundled Copilot SVG icon directory with GTK's default icon theme */
+	{
+		GtkIconTheme *icon_theme = gtk_icon_theme_get_default ();
+		if (icon_theme) {
+			gchar *icon_dir = g_build_filename (COPILOT_PANE_DATADIR, "icons", NULL);
+			gtk_icon_theme_append_search_path (icon_theme, icon_dir);
+			g_free (icon_dir);
+		}
+	}
+
 	/* Register UI right away if EUIManager is already initialized (usual case,
 	 * since EShellView loads extensions after emitting init-ui-data), and also
 	 * hook init-ui-data + idle as belt-and-suspenders. */
@@ -573,6 +620,11 @@ static void
 e_copilot_shell_view_ext_dispose (GObject *object)
 {
 	ECopilotShellViewExt *self = E_COPILOT_SHELL_VIEW_EXT (object);
+
+	if (self->restore_todo_on_close) {
+		self->restore_todo_on_close = FALSE;
+		set_todo_bar_active (self, TRUE);
+	}
 
 	if (self->debounce_id) {
 		g_source_remove (self->debounce_id);

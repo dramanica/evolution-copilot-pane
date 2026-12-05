@@ -58,3 +58,18 @@ install_data(
   'data/inject.css',
   install_dir: pkgdatadir,
 )
+
+install_data(
+  'data/evolution-copilot.svg',
+  install_dir: join_paths(pkgdatadir, 'icons', 'hicolor', 'scalable', 'actions'),
+)
+
+install_data(
+  'data/evolution-copilot.svg',
+  install_dir: join_paths(pkgdatadir, 'icons'),
+)
+
+install_data(
+  'data/evolution-copilot.svg',
+  install_dir: join_paths(get_option('prefix'), get_option('datadir'), 'icons', 'hicolor', 'scalable', 'actions'),
+)
