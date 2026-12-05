@@ -2,8 +2,10 @@
 #include "e-copilot-pane.h"
 
 #include <webkit2/webkit2.h>
+#include <gdk/gdkkeysyms.h>
 #include <json-glib/json-glib.h>
 #include <glib/gstdio.h>
+#include <stdio.h>
 #include <string.h>
 
 #define VIRTUAL_OWA_WIDTH 1200
@@ -39,6 +41,9 @@ struct _ECopilotPane {
 	gboolean peek_mode;
 	gboolean auth_mode;
 	gboolean web_initialized;
+
+	GtkWidget *connected_toplevel;
+	gulong toplevel_key_handler_id;
 };
 
 enum {
@@ -51,6 +56,102 @@ enum {
 static guint signals[LAST_SIGNAL] = { 0 };
 
 G_DEFINE_TYPE (ECopilotPane, e_copilot_pane, GTK_TYPE_BOX)
+
+static void
+debug_log (const gchar *fmt, ...)
+{
+	va_list args;
+	gchar *msg;
+	gchar *dir;
+	gchar *path;
+	GDateTime *now;
+	gchar *ts;
+	FILE *fp;
+
+	dir = g_build_filename (g_get_user_data_dir (), "evolution", "copilot-pane", NULL);
+	g_mkdir_with_parents (dir, 0700);
+	path = g_build_filename (dir, "debug.log", NULL);
+
+	va_start (args, fmt);
+	msg = g_strdup_vprintf (fmt, args);
+	va_end (args);
+
+	now = g_date_time_new_now_local ();
+	ts = g_date_time_format (now, "%H:%M:%S");
+	fp = g_fopen (path, "a");
+	if (fp) {
+		fprintf (fp, "[%s] %s\n", ts, msg);
+		fclose (fp);
+	}
+
+	g_date_time_unref (now);
+	g_free (ts);
+	g_free (msg);
+	g_free (path);
+	g_free (dir);
+}
+
+static gboolean
+on_toplevel_key_press (GtkWidget *window,
+                       GdkEventKey *event,
+                       gpointer user_data)
+{
+	ECopilotPane *self = E_COPILOT_PANE (user_data);
+	GtkWidget *focus;
+	GdkModifierType mods;
+
+	if (!self->webview || !gtk_widget_get_visible (GTK_WIDGET (self)))
+		return FALSE;
+
+	focus = gtk_window_get_focus (GTK_WINDOW (window));
+	if (!focus ||
+	    (focus != GTK_WIDGET (self->webview) &&
+	     !gtk_widget_is_ancestor (focus, GTK_WIDGET (self->webview))))
+		return FALSE;
+
+	/* Allow Ctrl+Alt+C to still toggle/close the Copilot pane */
+	mods = event->state & gtk_accelerator_get_default_mod_mask ();
+	if (mods == (GDK_CONTROL_MASK | GDK_MOD1_MASK) &&
+	    (event->keyval == GDK_KEY_c || event->keyval == GDK_KEY_C))
+		return FALSE;
+
+	/* Propagate key directly to the focused WebKitWebView BEFORE Evolution's
+	 * GtkWindow accelerators / single-key mail shortcuts intercept it! */
+	gtk_window_propagate_key_event (GTK_WINDOW (window), event);
+	return TRUE;
+}
+
+static void
+on_pane_hierarchy_changed (GtkWidget *widget,
+                           GtkWidget *previous_toplevel,
+                           gpointer user_data)
+{
+	ECopilotPane *self = E_COPILOT_PANE (widget);
+	GtkWidget *toplevel;
+
+	if (self->connected_toplevel && self->toplevel_key_handler_id) {
+		g_signal_handler_disconnect (self->connected_toplevel, self->toplevel_key_handler_id);
+		self->connected_toplevel = NULL;
+		self->toplevel_key_handler_id = 0;
+	}
+
+	toplevel = gtk_widget_get_toplevel (widget);
+	if (GTK_IS_WINDOW (toplevel)) {
+		self->connected_toplevel = toplevel;
+		self->toplevel_key_handler_id = g_signal_connect (
+			toplevel, "key-press-event",
+			G_CALLBACK (on_toplevel_key_press), self);
+	}
+}
+
+static gboolean
+on_webview_button_press (GtkWidget *widget,
+                         GdkEventButton *event,
+                         gpointer user_data)
+{
+	gtk_widget_grab_focus (widget);
+	return FALSE;
+}
 
 static gboolean
 is_microsoft_or_auth_host (const gchar *uri)
@@ -214,6 +315,8 @@ on_script_message_received (WebKitUserContentManager *ucm,
 				? json_object_get_string_member (obj, "state") : "";
 			const gchar *detail = json_object_has_member (obj, "detail")
 				? json_object_get_string_member (obj, "detail") : "";
+
+			debug_log ("JS state=%s detail=%s", state, detail);
 
 			if (g_strcmp0 (state, "ready") == 0) {
 				self->auth_mode = FALSE;
@@ -467,7 +570,9 @@ ensure_webview (ECopilotPane *self)
 	g_object_unref (settings);
 
 	set_virtual_desktop_mode (self, TRUE);
+	gtk_widget_set_can_focus (GTK_WIDGET (self->webview), TRUE);
 
+	g_signal_connect (self->webview, "button-press-event", G_CALLBACK (on_webview_button_press), self);
 	g_signal_connect (self->webview, "load-changed", G_CALLBACK (on_load_changed), self);
 	g_signal_connect (self->webview, "load-failed", G_CALLBACK (on_load_failed), self);
 	g_signal_connect (self->webview, "create", G_CALLBACK (on_create_popup), self);
@@ -544,6 +649,12 @@ e_copilot_pane_dispose (GObject *object)
 {
 	ECopilotPane *self = E_COPILOT_PANE (object);
 
+	if (self->connected_toplevel && self->toplevel_key_handler_id) {
+		g_signal_handler_disconnect (self->connected_toplevel, self->toplevel_key_handler_id);
+		self->connected_toplevel = NULL;
+		self->toplevel_key_handler_id = 0;
+	}
+
 	g_clear_pointer (&self->current_url, g_free);
 	g_clear_pointer (&self->current_subject, g_free);
 	g_clear_object (&self->web_ctx);
@@ -588,6 +699,7 @@ e_copilot_pane_init (ECopilotPane *self)
 
 	gtk_orientable_set_orientation (GTK_ORIENTABLE (self), GTK_ORIENTATION_VERTICAL);
 	gtk_widget_set_size_request (GTK_WIDGET (self), 340, -1);
+	g_signal_connect (self, "hierarchy-changed", G_CALLBACK (on_pane_hierarchy_changed), NULL);
 
 	/* Compact header bar */
 	header = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 4);
@@ -725,6 +837,22 @@ e_copilot_pane_load_url (ECopilotPane *self,
 		show_cover (self, "Opening email in Copilot...", TRUE);
 	}
 	gtk_label_set_text (GTK_LABEL (self->status_label), "Loading email...");
+
+	/* Log URL structure (host + folder segment only, never full IDs) */
+	{
+		GUri *u = g_uri_parse (url, G_URI_FLAGS_NONE, NULL);
+		if (u) {
+			const gchar *p = g_uri_get_path (u);
+			gchar **parts = p ? g_strsplit (p, "/", 5) : NULL;
+			debug_log ("load_url host=%s seg1=%s seg2=%s seg3=%s",
+			           g_uri_get_host (u) ? g_uri_get_host (u) : "",
+			           (parts && parts[1]) ? parts[1] : "",
+			           (parts && parts[2]) ? parts[2] : "",
+			           (parts && parts[3]) ? parts[3] : "");
+			g_strfreev (parts);
+			g_uri_unref (u);
+		}
+	}
 
 	webkit_web_view_load_uri (self->webview, url);
 }

@@ -51,16 +51,26 @@
   }
 
   function findCopilotButton() {
+    // IMPORTANT: Do NOT match generic [aria-label*="Copilot"] because the left app rail
+    // has a standalone "Copilot Chat" button (#b5abf2ae-...) which opens ungrounded chat!
+    // Only match the contextual Outlook Copilot side-pane trigger button.
     return (
       document.querySelector('#copilot-dab-main-button') ||
-      document.querySelector('button[aria-label="Chat with Copilot"]') ||
-      document.querySelector('button[aria-label*="Copilot" i]')
+      document.querySelector('button[aria-label="Chat with Copilot"]')
     );
   }
 
+  function isSelectPromptShowing() {
+    const main = document.querySelector('[role="main"]');
+    if (!main) return true;
+    const txt = (main.innerText || '').trim();
+    if (!txt) return true;
+    if (txt.length < 180 && /select an item to read/i.test(txt)) return true;
+    return false;
+  }
+
   function isMessageRenderedInReadingPane() {
-    // Wait until an actual email message body or reading-pane conversation is mounted
-    // (avoids opening Copilot before OWA finishes loading the target message!)
+    if (isSelectPromptShowing()) return false;
     const selectors = [
       '[aria-label="Message body"]',
       '[aria-label="Email message"]',
@@ -69,6 +79,7 @@
       '[role="main"] [role="document"]',
       '#ReadingPaneContainerId [role="document"]',
       '#ReadingPaneContainerId .allowTextSelection',
+      '[aria-label="Reading Pane"] [role="document"]',
     ];
     for (const sel of selectors) {
       const el = document.querySelector(sel);
@@ -126,23 +137,25 @@
     const now = Date.now();
 
     // Step 1: Wait for message reading pane to finish rendering before opening Copilot
-    // (fallback: if after 8s we still have Copilot button, proceed rather than hanging forever)
     const msgReady = isMessageRenderedInReadingPane();
     if (msgReady && !msgReadySince) {
       msgReadySince = now;
     }
 
+    // Wait 900ms after the reading pane mounts so OWA registers active message context
     const waitedEnoughForMsg =
-      (msgReadySince && now - msgReadySince >= 500) || attempts >= 16;
+      (msgReadySince && now - msgReadySince >= 900) || attempts >= 24;
 
     const btn = findCopilotButton();
     if (!btn || !waitedEnoughForMsg) {
-      if (attempts < 40) {
+      if (attempts < 45) {
         attempts++;
-        post('loading', msgReady ? 'Settling email context...' : 'Loading email in Outlook...');
+        post('loading', msgReady
+          ? 'Settling email context...'
+          : (isSelectPromptShowing() ? 'Waiting for email to open in Outlook...' : 'Loading email in Outlook...'));
         pollTimer = setTimeout(tick, 500);
       } else {
-        post('timeout', 'Timed out waiting for Outlook message & Copilot button.');
+        post('timeout', 'Timed out waiting for Outlook message & Copilot button (msgReady=' + msgReady + ', hasBtn=' + !!btn + ').');
       }
       return;
     }
@@ -153,13 +166,13 @@
     const iframeVisible = !!(iframe && ir && ir.width >= 100 && ir.height >= 100);
 
     if (!iframeVisible) {
-      // Click toggle button AT MOST ONCE every 6 seconds
+      // Click contextual #copilot-dab-main-button AT MOST ONCE every 6 seconds
       if (!clickedButtonAt || now - clickedButtonAt > 6000) {
         clickedButtonAt = now;
         btn.click();
-        post('loading', 'Opening Copilot panel...');
+        post('loading', 'Opening contextual Copilot panel...');
       }
-      if (attempts < 45) {
+      if (attempts < 50) {
         attempts++;
         pollTimer = setTimeout(tick, 500);
       } else {
@@ -170,7 +183,7 @@
 
     // Step 3: Promote ONLY the Copilot iframe
     promoteIframe(iframe);
-    post('ready', 'Copilot ready');
+    post('ready', 'Copilot ready (msgReady=' + msgReady + ', clicked=' + !!clickedButtonAt + ', path=' + location.pathname.split('/').slice(0, 4).join('/') + ')');
   }
 
   window.__evoCopilot = {
