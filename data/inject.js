@@ -1,0 +1,204 @@
+/* Runtime-editable OWA Copilot controller script.
+ * User override path: ~/.config/evolution/copilot-pane/inject.js
+ *
+ * Exposes window.__evoCopilot API called from EvoCopilotPane (C):
+ *   - setPaneWidth(px)
+ *   - setPeekMode(bool)
+ *   - startIsolation(paneWidthPx)
+ *
+ * Posts status objects back to C via:
+ *   window.webkit.messageHandlers.evoCopilot.postMessage({ state, detail })
+ */
+(function () {
+  if (window.__evoCopilot) return;
+
+  const MARK_ATTR = 'data-evo-copilot-promoted';
+  const ANC_ATTR = 'data-evo-copilot-ancestor';
+  const BODY_CLASS = 'evo-copilot-isolated';
+
+  const AUTH_HOST_RE = /(^|\.)(login\.microsoftonline\.com|login\.live\.com|login\.microsoft\.com|device\.login\.microsoftonline\.com|cam\.ac\.uk|shibboleth)$/i;
+  const OWA_HOST_RE = /(^|\.)(outlook\.cloud\.microsoft|outlook\.office\.com|outlook\.office365\.com)$/i;
+
+  let pollTimer = null;
+  let attempts = 0;
+  let peekMode = false;
+  let paneWidth = 460;
+  let msgReadySince = 0;
+  let clickedButtonAt = 0;
+
+  function post(state, detail) {
+    try {
+      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.evoCopilot) {
+        window.webkit.messageHandlers.evoCopilot.postMessage(
+          JSON.stringify({ state: state, detail: detail || '' })
+        );
+      }
+    } catch (_) {}
+  }
+
+  function clearIsolation() {
+    document.documentElement.classList.remove(BODY_CLASS);
+    document.body && document.body.classList.remove(BODY_CLASS);
+    document.querySelectorAll('[' + MARK_ATTR + ']').forEach(el => el.removeAttribute(MARK_ATTR));
+    document.querySelectorAll('[' + ANC_ATTR + ']').forEach(el => el.removeAttribute(ANC_ATTR));
+  }
+
+  function findCopilotIframe() {
+    return (
+      document.querySelector('iframe[title="Copilot Chat"]') ||
+      document.querySelector('iframe[id*="copilotSidePanel"]')
+    );
+  }
+
+  function findCopilotButton() {
+    return (
+      document.querySelector('#copilot-dab-main-button') ||
+      document.querySelector('button[aria-label="Chat with Copilot"]') ||
+      document.querySelector('button[aria-label*="Copilot" i]')
+    );
+  }
+
+  function isMessageRenderedInReadingPane() {
+    // Wait until an actual email message body or reading-pane conversation is mounted
+    // (avoids opening Copilot before OWA finishes loading the target message!)
+    const selectors = [
+      '[aria-label="Message body"]',
+      '[aria-label="Email message"]',
+      '[data-app-section="ConversationContainer"] [role="document"]',
+      '[data-app-section="ConversationContainer"] .allowTextSelection',
+      '[role="main"] [role="document"]',
+      '#ReadingPaneContainerId [role="document"]',
+      '#ReadingPaneContainerId .allowTextSelection',
+    ];
+    for (const sel of selectors) {
+      const el = document.querySelector(sel);
+      if (el) {
+        const r = el.getBoundingClientRect();
+        if (r.width >= 150 && r.height >= 40) return true;
+      }
+    }
+    return false;
+  }
+
+  function promoteIframe(iframe) {
+    clearIsolation();
+    document.documentElement.style.setProperty('--evo-pane-width', paneWidth + 'px');
+    iframe.setAttribute(MARK_ATTR, '1');
+    let p = iframe.parentElement;
+    while (p && p !== document.documentElement) {
+      p.setAttribute(ANC_ATTR, '1');
+      p = p.parentElement;
+    }
+    document.documentElement.classList.add(BODY_CLASS);
+    document.body.classList.add(BODY_CLASS);
+    window.scrollTo(0, 0);
+  }
+
+  function stopPolling() {
+    if (pollTimer) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+  }
+
+  function tick() {
+    pollTimer = null;
+    if (peekMode) return;
+
+    const host = location.hostname || '';
+    if (AUTH_HOST_RE.test(host)) {
+      clearIsolation();
+      post('auth', host);
+      return;
+    }
+    if (!OWA_HOST_RE.test(host)) {
+      // Intermediate redirect (e.g. Microsoft SSO handoff)
+      if (attempts < 40) {
+        attempts++;
+        pollTimer = setTimeout(tick, 500);
+      } else {
+        clearIsolation();
+        post('auth', host);
+      }
+      return;
+    }
+
+    const now = Date.now();
+
+    // Step 1: Wait for message reading pane to finish rendering before opening Copilot
+    // (fallback: if after 8s we still have Copilot button, proceed rather than hanging forever)
+    const msgReady = isMessageRenderedInReadingPane();
+    if (msgReady && !msgReadySince) {
+      msgReadySince = now;
+    }
+
+    const waitedEnoughForMsg =
+      (msgReadySince && now - msgReadySince >= 500) || attempts >= 16;
+
+    const btn = findCopilotButton();
+    if (!btn || !waitedEnoughForMsg) {
+      if (attempts < 40) {
+        attempts++;
+        post('loading', msgReady ? 'Settling email context...' : 'Loading email in Outlook...');
+        pollTimer = setTimeout(tick, 500);
+      } else {
+        post('timeout', 'Timed out waiting for Outlook message & Copilot button.');
+      }
+      return;
+    }
+
+    // Step 2: Check if Copilot iframe is already visible
+    const iframe = findCopilotIframe();
+    const ir = iframe ? iframe.getBoundingClientRect() : null;
+    const iframeVisible = !!(iframe && ir && ir.width >= 100 && ir.height >= 100);
+
+    if (!iframeVisible) {
+      // Click toggle button AT MOST ONCE every 6 seconds
+      if (!clickedButtonAt || now - clickedButtonAt > 6000) {
+        clickedButtonAt = now;
+        btn.click();
+        post('loading', 'Opening Copilot panel...');
+      }
+      if (attempts < 45) {
+        attempts++;
+        pollTimer = setTimeout(tick, 500);
+      } else {
+        post('timeout', 'Copilot panel did not open.');
+      }
+      return;
+    }
+
+    // Step 3: Promote ONLY the Copilot iframe
+    promoteIframe(iframe);
+    post('ready', 'Copilot ready');
+  }
+
+  window.__evoCopilot = {
+    setPaneWidth: function (px) {
+      if (typeof px === 'number' && px >= 280) {
+        paneWidth = Math.round(px);
+        document.documentElement.style.setProperty('--evo-pane-width', paneWidth + 'px');
+        if (!peekMode) window.scrollTo(0, 0);
+      }
+    },
+    setPeekMode: function (enabled) {
+      peekMode = !!enabled;
+      if (peekMode) {
+        stopPolling();
+        clearIsolation();
+        post('peek', 'Showing full Outlook');
+      } else {
+        this.startIsolation(paneWidth);
+      }
+    },
+    startIsolation: function (px) {
+      if (typeof px === 'number' && px >= 280) paneWidth = Math.round(px);
+      peekMode = false;
+      stopPolling();
+      attempts = 0;
+      msgReadySince = 0;
+      clickedButtonAt = 0;
+      pollTimer = setTimeout(tick, 350);
+    },
+  };
+})();

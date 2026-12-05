@@ -1,0 +1,57 @@
+/* Runtime-editable CSS for isolating ONLY the OWA Copilot Chat iframe.
+ * User override path: ~/.config/evolution/copilot-pane/inject.css
+ */
+
+html.evo-copilot-isolated,
+body.evo-copilot-isolated {
+  overflow: hidden !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  height: 100% !important;
+}
+
+/* Hide Microsoft 365 top suite bar / OWA ribbon while isolated */
+body.evo-copilot-isolated #O365_NavHeader,
+body.evo-copilot-isolated #owaAppHeader,
+body.evo-copilot-isolated #O365_MainLink_NavMenu,
+body.evo-copilot-isolated [role="banner"] {
+  visibility: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+/* Clear any CSS containing blocks & stacking contexts on Copilot iframe ancestors */
+body.evo-copilot-isolated [data-evo-copilot-ancestor="1"] {
+  transform: none !important;
+  filter: none !important;
+  backdrop-filter: none !important;
+  perspective: none !important;
+  contain: none !important;
+  will-change: auto !important;
+  isolation: auto !important;
+  opacity: 1 !important;
+  overflow: visible !important;
+  clip: auto !important;
+  clip-path: none !important;
+  z-index: 2147483647 !important;
+}
+
+/* Promote ONLY the Copilot Chat iframe to fill the visible left slice (0..paneWidth) */
+body.evo-copilot-isolated [data-evo-copilot-promoted="1"] {
+  position: fixed !important;
+  top: 0 !important;
+  left: 0 !important;
+  width: var(--evo-pane-width, 460px) !important;
+  height: 100vh !important;
+  max-width: none !important;
+  max-height: none !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  border: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  z-index: 2147483647 !important;
+  background: #ffffff !important;
+  visibility: visible !important;
+  opacity: 1 !important;
+}
