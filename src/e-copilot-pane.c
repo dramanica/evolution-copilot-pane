@@ -155,6 +155,73 @@ on_webview_button_press (GtkWidget *widget,
 	return FALSE;
 }
 
+/* Files dropped onto the pane go straight to OWA, which can leave it in a
+ * state where it no longer opens deep-linked messages, even after restarts
+ * (December 2026: a PDF drop broke the pane until its WebKit storage was
+ * reset). Refuse any drag that carries files (text/uri-list), unless it
+ * started inside the web view itself. */
+static gboolean
+is_file_drag_from_outside (GtkWidget *widget,
+                           GdkDragContext *context)
+{
+	GList *l;
+
+	if (gtk_drag_get_source_widget (context) == widget)
+		return FALSE;
+
+	for (l = gdk_drag_context_list_targets (context); l; l = l->next) {
+		gchar *name = gdk_atom_name (GDK_POINTER_TO_ATOM (l->data));
+		gboolean is_files = g_strcmp0 (name, "text/uri-list") == 0;
+
+		g_free (name);
+		if (is_files)
+			return TRUE;
+	}
+
+	return FALSE;
+}
+
+static gboolean
+on_webview_drag_motion (GtkWidget *widget,
+                        GdkDragContext *context,
+                        gint x,
+                        gint y,
+                        guint time_,
+                        gpointer user_data)
+{
+	if (!is_file_drag_from_outside (widget, context))
+		return FALSE;
+
+	gdk_drag_status (context, 0, time_);
+	return TRUE;
+}
+
+static gboolean
+on_webview_drag_drop (GtkWidget *widget,
+                      GdkDragContext *context,
+                      gint x,
+                      gint y,
+                      guint time_,
+                      gpointer user_data)
+{
+	if (!is_file_drag_from_outside (widget, context))
+		return FALSE;
+
+	gtk_drag_finish (context, FALSE, FALSE, time_);
+	return TRUE;
+}
+
+static void
+on_webview_drag_leave (GtkWidget *widget,
+                       GdkDragContext *context,
+                       guint time_,
+                       gpointer user_data)
+{
+	/* WebKit never saw this drag enter: keep its leave handler out too. */
+	if (is_file_drag_from_outside (widget, context))
+		g_signal_stop_emission_by_name (widget, "drag-leave");
+}
+
 static gboolean
 is_microsoft_or_auth_host (const gchar *uri)
 {
@@ -645,6 +712,9 @@ ensure_webview (ECopilotPane *self)
 	gtk_widget_set_can_focus (GTK_WIDGET (self->webview), TRUE);
 
 	g_signal_connect (self->webview, "button-press-event", G_CALLBACK (on_webview_button_press), self);
+	g_signal_connect (self->webview, "drag-motion", G_CALLBACK (on_webview_drag_motion), self);
+	g_signal_connect (self->webview, "drag-drop", G_CALLBACK (on_webview_drag_drop), self);
+	g_signal_connect (self->webview, "drag-leave", G_CALLBACK (on_webview_drag_leave), self);
 	g_signal_connect (self->webview, "load-changed", G_CALLBACK (on_load_changed), self);
 	g_signal_connect (self->webview, "load-failed", G_CALLBACK (on_load_failed), self);
 	g_signal_connect (self->webview, "create", G_CALLBACK (on_create_popup), self);

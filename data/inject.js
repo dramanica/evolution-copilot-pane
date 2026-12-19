@@ -265,8 +265,21 @@
           post('loading', 'Selecting email in Outlook...');
         } else {
           try {
-            window.history.pushState(null, '', desiredPath);
-            window.dispatchEvent(new PopStateEvent('popstate'));
+            if (curConv === wantConv) {
+              // OWA booted on the deep link but left the reading pane empty, and it
+              // ignores a push to the URL it is already on: bounce through the folder
+              // root so that its router sees a real change of conversation.
+              const folderPath = desiredPath.replace(/\/id\/.*$/, '');
+              window.history.pushState(null, '', folderPath);
+              window.dispatchEvent(new PopStateEvent('popstate'));
+              setTimeout(function () {
+                window.history.pushState(null, '', desiredPath);
+                window.dispatchEvent(new PopStateEvent('popstate'));
+              }, 500);
+            } else {
+              window.history.pushState(null, '', desiredPath);
+              window.dispatchEvent(new PopStateEvent('popstate'));
+            }
             post('loading', 'Opening target email in Outlook...');
           } catch (_) {}
         }
